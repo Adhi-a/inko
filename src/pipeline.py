@@ -6,17 +6,20 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import torch
 from diffusers import AutoencoderKLQwenImage
 from huggingface_hub import snapshot_download
 from PIL import Image
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from .flow.paths import resolution_time_shift, shift_timesteps
 from .flow.solvers import sample_ode
 from .models import Inko
 from .models.dit_blocks import set_real_rope
 from .utils.encode_text import encode_text
 from .utils.vae_codec import decode_latents, vae_stats_from_config
+from .utils.vae_codec import decode_latents, encode_image, vae_stats_from_config
 
 MAX_IMAGE_SIZE = 1920
 
@@ -154,6 +157,9 @@ class InkoPipeline:
         self,
         prompt: str | list[str],
         *,
+        image: Image.Image | list[Image.Image] | None = None,
+        mask_image: Image.Image | list[Image.Image] | None = None,
+        strength: float = 1.0,
         height: int | None = None,
         width: int | None = None,
         num_inference_steps: int | None = None,
@@ -170,6 +176,10 @@ class InkoPipeline:
         image its own random stream. CPU generators make initial noise
         independent of the inference device. CFG 1 uses one conditional forward
         per step; other values also evaluate ``negative_prompt``.
+        When ``image`` is provided, the generation starts at intermediate flow
+        time t = 1.0 - strength, performing image editing / variation.
+        When ``mask_image`` is provided alongside ``image``, unmasked regions
+        remain preserved, performing inpainting.
         """
         prompts = [prompt] if isinstance(prompt, str) else prompt
         if (
@@ -199,6 +209,9 @@ class InkoPipeline:
             raise ValueError("num_inference_steps must be a positive integer")
         if not math.isfinite(guidance) or guidance < 0:
             raise ValueError("guidance_scale must be finite and nonnegative")
+        if not math.isfinite(strength) or not (0.0 < strength <= 1.0):
+            raise ValueError("strength must be a finite number in (0, 1]")
+
         negatives = (
             [negative_prompt] * len(prompts)
             if isinstance(negative_prompt, str)
@@ -218,6 +231,26 @@ class InkoPipeline:
         if len(generators) != len(prompts):
             raise ValueError("provide one generator per prompt")
 
+        images_in = None
+        if image is not None:
+            if isinstance(image, Image.Image):
+                images_in = [image] * len(prompts)
+            elif isinstance(image, list) and len(image) == len(prompts):
+                images_in = image
+            else:
+                raise ValueError("image must be an Image or match the prompt list")
+
+        masks_in = None
+        if mask_image is not None:
+            if images_in is None:
+                raise ValueError("mask_image requires image to be provided")
+            if isinstance(mask_image, Image.Image):
+                masks_in = [mask_image] * len(prompts)
+            elif isinstance(mask_image, list) and len(mask_image) == len(prompts):
+                masks_in = mask_image
+            else:
+                raise ValueError("mask_image must be an Image or match the prompt list")
+
         conditioning = self._encode(prompts)
         unconditional = self._encode(negatives) if guidance != 1 else None
         shape = (16, height // 8, width // 8)
@@ -233,6 +266,40 @@ class InkoPipeline:
             ]
         )
 
+        time_shift = resolution_time_shift(noise)
+        resized_images = None
+        z_data = None
+        mask_latent = None
+
+        if images_in is not None:
+            resized_images = [
+                img.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                for img in images_in
+            ]
+            raw_latents = encode_image(resized_images, self.vae)
+            z_data = (raw_latents.float().to(self.device) - self.vae_mean) / self.vae_std
+
+        if masks_in is not None:
+            mask_tensors = []
+            for m in masks_in:
+                m_resized = m.convert("L").resize(
+                    (width // 8, height // 8), Image.Resampling.BILINEAR
+                )
+                arr = np.array(m_resized, dtype=np.float32) / 255.0
+                mask_tensors.append(torch.from_numpy(arr))
+            mask_latent = torch.stack(mask_tensors).unsqueeze(1).to(self.device)
+
+        if images_in is None or strength >= 1.0:
+            z0 = noise
+            t_start = 0.0
+            actual_steps = steps
+        else:
+            t_start = 1.0 - strength
+            u_0 = torch.tensor(t_start, dtype=torch.float32)
+            t_0 = shift_timesteps(u_0, noise, time_shift=time_shift).item()
+            z0 = (1.0 - t_0) * noise + t_0 * z_data
+            actual_steps = max(1, round(steps * strength))
+
         def velocity(x, t):
             conditional = self._predict(x, t, conditioning)
             if unconditional is None:
@@ -241,7 +308,24 @@ class InkoPipeline:
             return empty + guidance * (conditional - empty)
 
         latents = sample_ode(
-            velocity, noise, steps=steps, progress_callback=progress_callback
+            velocity,
+            z0,
+            steps=actual_steps,
+            t_start=t_start,
+            t_end=1.0,
+            progress_callback=progress_callback,
+            mask=mask_latent,
+            z_data=z_data,
+            z_noise=noise,
         )
         images = decode_latents(latents * self.vae_std + self.vae_mean, self.vae)
+
+        if masks_in is not None and resized_images is not None:
+            composited = []
+            for decoded_img, orig_img, m in zip(images, resized_images, masks_in):
+                m_full = m.convert("L").resize((width, height), Image.Resampling.BILINEAR)
+                comp = Image.composite(decoded_img, orig_img, m_full)
+                composited.append(comp)
+            images = composited
+
         return InkoPipelineOutput(images=images)

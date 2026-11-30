@@ -38,6 +38,12 @@ class RecordingVAE(torch.nn.Module):
         pixels = torch.nn.functional.interpolate(x[:, :3, 0], scale_factor=8)
         return SimpleNamespace(sample=pixels.unsqueeze(2))
 
+    def encode(self, x):
+        self.encoded = x.clone()
+        b, _, _, h, w = x.shape
+        latents = torch.ones((b, 16, 1, h // 8, w // 8), device=x.device, dtype=torch.float32)
+        return SimpleNamespace(latent_dist=SimpleNamespace(sample=lambda: latents))
+
 
 @pytest.fixture
 def pipe(monkeypatch):
@@ -308,3 +314,62 @@ def test_dimension_limit_is_accepted_on_either_axis(pipe, monkeypatch, width, he
     monkeypatch.setattr("src.pipeline.decode_latents", decode)
     pipe("positive", width=width, height=height)
     assert shapes == [(1, 16, height // 8, width // 8)]
+
+
+def test_image_editing_scales_steps_and_shifts_t_start(pipe, monkeypatch):
+    from PIL import Image
+
+    captured = {}
+
+    def mock_sample(velocity, z0, **kwargs):
+        captured["z0"] = z0.clone()
+        captured["steps"] = kwargs["steps"]
+        captured["t_start"] = kwargs["t_start"]
+        captured["t_end"] = kwargs["t_end"]
+        captured["z_data"] = kwargs["z_data"]
+        return z0
+
+    monkeypatch.setattr("src.pipeline.sample_ode", mock_sample)
+    test_img = Image.new("RGB", (48, 32), color=(128, 128, 128))
+    pipe("positive", image=test_img, strength=0.5, num_inference_steps=10)
+
+    assert captured["steps"] == 5
+    assert captured["t_start"] == 0.5
+    assert captured["t_end"] == 1.0
+    assert captured["z_data"] is not None
+
+
+def test_mask_image_passes_latent_mask_to_solver(pipe, monkeypatch):
+    from PIL import Image
+
+    captured = {}
+
+    def mock_sample(velocity, z0, **kwargs):
+        captured["mask"] = kwargs["mask"]
+        return z0
+
+    monkeypatch.setattr("src.pipeline.sample_ode", mock_sample)
+    test_img = Image.new("RGB", (48, 32), color=(128, 128, 128))
+    test_mask = Image.new("L", (48, 32), color=255)
+    pipe("positive", image=test_img, mask_image=test_mask, strength=0.8)
+
+    assert captured["mask"] is not None
+    assert captured["mask"].shape == (1, 1, 4, 6)
+
+
+@pytest.mark.parametrize("bad_strength", [0.0, -0.5, 1.5])
+def test_invalid_strength_raises_value_error(pipe, bad_strength):
+    from PIL import Image
+
+    test_img = Image.new("RGB", (48, 32), color=(100, 100, 100))
+    with pytest.raises(ValueError, match="strength must be a finite number in"):
+        pipe("positive", image=test_img, strength=bad_strength)
+
+
+def test_mask_without_image_raises_value_error(pipe):
+    from PIL import Image
+
+    test_mask = Image.new("L", (48, 32), color=255)
+    with pytest.raises(ValueError, match="mask_image requires image to be provided"):
+        pipe("positive", mask_image=test_mask)
+

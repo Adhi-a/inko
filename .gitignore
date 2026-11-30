@@ -42,6 +42,7 @@ package-lock.json
 # Checkpoints and sample images
 checkpoint*
 output/*/*.png
+*.png
 wandb
 swanlog
 

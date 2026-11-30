@@ -15,6 +15,83 @@ Inko is a text-to-image model trained for painting and illustration across Chine
 
 **Release model: the EMA of the specialized post-training run** (60 DiffusionART rounds on the completed 300-round main run), built on the 600k pretrained EMA.
 
+## 🚀 Inko Fine Art Studio — Web Application
+
+This repository includes a full-featured web studio for the Inko diffusion model with:
+- **Text-to-Painting:** High-quality fine art generation from natural language prompts.
+- **Image Editing & Inpainting:** Upload or transfer paintings, paint mask areas using a brush tool, and apply text-guided edits.
+- **Reference Image Guidance:** Guide color distribution, style, and composition using a reference image.
+- **Artistic Style Modes:**
+  - 🖌️ **Ink-Wash Style (Pre-defined):** Generates fluid monochrome ink-wash artwork with elegant tonal gradients on textured paper, while suppressing text characters and calligraphy.
+  - 🎨 **Normal Style (Prompt-based):** Generates artwork directly following your prompt (oil, watercolor, illustration, etc.).
+- **Dark Mode:** One-click toggle between vermilion-accented parchment and dark studio themes.
+
+---
+
+### 📦 Setup and Installation
+
+#### Prerequisites
+- **Operating System:** Windows 10/11 or Linux
+- **Python:** Python 3.12 (recommended)
+- **Hardware:** NVIDIA GPU with CUDA support (8GB+ VRAM recommended)
+- **Git**
+
+#### 1. Clone the Repository
+```bash
+git clone https://github.com/Adhi-a/inko.git
+cd inko
+```
+
+#### 2. Launch the Application (One Command)
+The included `launcher.py` script automatically creates the virtual environment, installs all required packages, and starts the server:
+
+```bash
+python launcher.py
+```
+*Your default web browser will automatically open to `http://127.0.0.1:7860`.*
+
+#### 3. Launcher Options
+```bash
+# Custom port
+python launcher.py --port 8080
+
+# Create a public shareable Gradio link
+python launcher.py --share
+
+# Run without opening the browser automatically
+python launcher.py --no-browser
+
+# Listen on all network interfaces
+python launcher.py --host 0.0.0.0
+
+# Force reinstall all dependencies
+python launcher.py --reinstall
+```
+
+---
+
+### 💻 Manual Setup (Alternative)
+
+If you prefer to configure your environment manually:
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+# On Windows:
+.venv\Scripts\activate
+# On Linux / macOS:
+source .venv/bin/activate
+
+# 2. Install repository and demo requirements
+pip install -e .
+pip install gradio numpy
+
+# 3. Start the web application
+python app.py
+```
+
+---
+
 ## Gallery
 
 <p align="center">

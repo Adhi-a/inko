@@ -65,6 +65,9 @@ def sample_ode(
     return_intermediates: bool = False,
     time_shift: Optional[float] = None,
     progress_callback: Optional[Callable[[int, int], None]] = None,
+    mask: Optional[torch.Tensor] = None,
+    z_data: Optional[torch.Tensor] = None,
+    z_noise: Optional[torch.Tensor] = None,
 ) -> Union[torch.Tensor, Tuple[torch.Tensor, List[torch.Tensor]]]:
     """Sample with FP32 times and at least FP32 integration state.
 
@@ -77,6 +80,10 @@ def sample_ode(
             t=0-noise convention, see flow.paths.apply_time_shift). When None,
             the shift is automatically computed from z0's spatial shape using
             the same resolution-dependent formula used in training.
+        mask: Optional binary or continuous mask tensor [B, 1, H, W] where 1.0
+            denotes inpainting/editing regions and 0.0 denotes fixed regions.
+        z_data: Optional clean latent tensor [B, C, H, W] representing target data.
+        z_noise: Optional source noise tensor [B, C, H, W] for the known path.
     """
     from .paths import resolution_time_shift, shift_timesteps
 
@@ -111,6 +118,10 @@ def sample_ode(
         t = shifted_ts[i]
         dt = shifted_ts[i + 1] - shifted_ts[i]
         x = s.step(x, t, dt, model_fn)
+        if mask is not None and z_data is not None and z_noise is not None:
+            t_next = shifted_ts[i + 1]
+            z_known = (1.0 - t_next) * z_noise.to(target_device) + t_next * z_data.to(target_device)
+            x = mask.to(target_device) * x + (1.0 - mask.to(target_device)) * z_known
         if return_intermediates:
             intermediates.append(x.cpu())
 
